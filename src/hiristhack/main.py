@@ -32,7 +32,7 @@ from hiristhack.services.ai_engine import (
 
 Base.metadata.create_all(bind=engine)
 
-app = FastAPI(title="LiveWork AI — Hirist Techground Backend")
+app = FastAPI(title="SkillPulse — Hirist Techground Backend")
 
 app.add_middleware(
     CORSMiddleware,
@@ -223,6 +223,94 @@ def run_code(payload: RunCodeRequest, db: Session = Depends(get_db)):
     exam.last_terminal_output = f"$ run\n{result['stdout']}\n{result['stderr']}".strip()
     db.commit()
     return result
+
+
+# ---------- Candidate's Own Tests (List / Resume / Complete / Scorecard) ----------
+@app.get("/api/my-exams")
+def list_my_exams(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    exams = (
+        db.query(ExamSession)
+        .filter(ExamSession.user_id == current_user.id)
+        .order_by(ExamSession.created_at.desc())
+        .all()
+    )
+    results = []
+    for e in exams:
+        results.append({
+            "exam_id": str(e.id),
+            "job_id": str(e.job_id),
+            "job_title": e.job.title,
+            "company": e.job.company,
+            "location": e.job.location,
+            "language": e.language,
+            "status": e.status,
+            "turns_count": len(e.turns),
+            "overall_score": e.scorecard.overall_score if e.scorecard else None,
+            "recommendation": e.scorecard.recommendation if e.scorecard else "Pending",
+            "created_at": e.created_at.isoformat(),
+        })
+    return results
+
+
+@app.get("/api/exams/{exam_id}/resume")
+def resume_exam(
+    exam_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    exam = (
+        db.query(ExamSession)
+        .filter(ExamSession.id == exam_id, ExamSession.user_id == current_user.id)
+        .first()
+    )
+    if not exam:
+        raise HTTPException(status_code=404, detail="Exam session not found")
+
+    return {
+        "exam": ExamSessionOut.model_validate(exam),
+        "job": JobOut.model_validate(exam.job),
+    }
+
+
+@app.post("/api/exams/{exam_id}/complete")
+def mark_exam_complete(
+    exam_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    exam = (
+        db.query(ExamSession)
+        .filter(ExamSession.id == exam_id, ExamSession.user_id == current_user.id)
+        .first()
+    )
+    if not exam:
+        raise HTTPException(status_code=404, detail="Exam session not found")
+
+    exam.status = "completed"
+    db.commit()
+    db.refresh(exam)
+    return {"exam_id": str(exam.id), "status": exam.status}
+
+
+@app.get("/api/my-exams/{exam_id}/scorecard", response_model=ScorecardOut)
+def get_my_scorecard(
+    exam_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    exam = (
+        db.query(ExamSession)
+        .filter(ExamSession.id == exam_id, ExamSession.user_id == current_user.id)
+        .first()
+    )
+    if not exam:
+        raise HTTPException(status_code=404, detail="Exam not found")
+    if not exam.scorecard:
+        raise HTTPException(status_code=404, detail="Scorecard not generated yet")
+    return exam.scorecard
 
 
 # ---------- Adaptive Voice Interview ----------
